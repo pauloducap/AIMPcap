@@ -504,7 +504,7 @@ internal static class MissionSyncFrontierCompiler
         // Match a reusable semantic token rather than an arbitrary substring:
         // "Permission" is not a mission. Recognizes StoryMission, MISSION_X,
         // MissionControl and lowercase "mission" across arbitrary paths.
-        var tokens = name.Replace('/', '\\').Split(['\\', '_', '-', '.'],
+        var tokens = name.Replace('/', '\\').Split(new[] { '\\', '_', '-', '.' },
             StringSplitOptions.RemoveEmptyEntries);
         return tokens.Any(token =>
             token.Equals("mission", StringComparison.OrdinalIgnoreCase)
