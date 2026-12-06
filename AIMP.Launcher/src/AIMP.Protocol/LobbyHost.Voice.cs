@@ -60,7 +60,7 @@ public sealed partial class LobbyHost
     {
         foreach (var destination in _clients.Values)
         {
-            if (destination.PeerId == frame.PeerId) continue;
+            if (destination.PeerId == frame.PeerId || !destination.Joined) continue;
             lock (_stateLock) { if (!IsActiveVoiceSourceLocked(frame)) return; }
             try
             {

@@ -170,6 +170,38 @@ internal static class MissionCompleteTests
         return Task.CompletedTask;
     }
 
+    // A joining Client requires LOBBY_JOIN_ACCEPTED then LOBBY_SNAPSHOT as its
+    // first two frames. The Host heartbeat (every 2 s) used to reach a peer as
+    // soon as it was admitted, so a slow snapshot subscriber let a HEARTBEAT
+    // arrive in between and the join failed.
+    internal static async Task JoinHandshakeOrderAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var compatibility = new CompatibilityInfo(ProtocolConstants.Version,
+            "test-launcher", "test-dll", new string('A', 64), "test-profile", new string('B', 64));
+        await using var host = new LobbyHost(new LobbyHostOptions("Join test", "Ripley", Guid.NewGuid(),
+            0, 3, "TestLevel", compatibility));
+        var slowed = 0;
+        host.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.Players.Count == 2 && Interlocked.Exchange(ref slowed, 1) == 0) Thread.Sleep(2600);
+        };
+        host.Start();
+        await using var client = await LobbyClient.ConnectAsync(new LobbyClientOptions("127.0.0.1",
+            host.BoundPort, Guid.NewGuid(), "Dallas", compatibility), timeout.Token).ConfigureAwait(false);
+        AssertEx.Equal(1, Volatile.Read(ref slowed), "The slow subscriber did not run during the join.");
+        AssertEx.Equal(2, client.Snapshot!.Players.Count, "The initial snapshot includes the joining player.");
+        client.Start();
+        await client.SetReadyAsync(true, timeout.Token).ConfigureAwait(false);
+        await WaitUntilAsync(() => host.CanStart, timeout.Token).ConfigureAwait(false);
+        // A second player joins while the first is connected and receives broadcasts.
+        await using var second = await LobbyClient.ConnectAsync(new LobbyClientOptions("127.0.0.1",
+            host.BoundPort, Guid.NewGuid(), "Parker", compatibility), timeout.Token).ConfigureAwait(false);
+        AssertEx.Equal(3, second.Snapshot!.Players.Count);
+        second.Start();
+        await WaitUntilAsync(() => client.Snapshot?.Players.Count == 3, timeout.Token).ConfigureAwait(false);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)
     {
         while (!condition()) await Task.Delay(10, token).ConfigureAwait(false);

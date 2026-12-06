@@ -168,6 +168,7 @@ internal static class Program
         new("Mission complete with dead and finished participants", MissionCompleteTests.MixedOutcomeAsync),
         new("Game over when nobody finishes", MissionCompleteTests.AllDeadAsync),
         new("Death and level-exit edges after a game restart", MissionCompleteTests.ProcessRestartEdgesAsync),
+        new("Lobby join handshake frame order under concurrent Host traffic", MissionCompleteTests.JoinHandshakeOrderAsync),
         new("Launcher reset data scope", LauncherResetTests.GeneratedDataScopeAsync),
         new("Launcher reset path boundary", LauncherResetTests.RefusesOutsideSettingsPathAsync),
         new("AI process selection", LauncherTests.ProcessSelectionAsync),

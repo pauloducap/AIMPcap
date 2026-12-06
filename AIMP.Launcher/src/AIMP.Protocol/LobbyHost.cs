@@ -888,6 +888,7 @@ public sealed partial class LobbyHost : IAsyncDisposable
         {
             foreach (var client in _clients.Values)
             {
+                if (!client.Joined) continue;
                 // A SHA-changing WorldContext reset may legally restore healthy
                 // authority with the same generation+manifest while this async
                 // notification is still pending. Never poison that new context
@@ -1233,8 +1234,7 @@ public sealed partial class LobbyHost : IAsyncDisposable
                 _options.Capacity,
                 _options.OpaqueRelayEnabled,
                 request.ConnectionNonce);
-            await connection.SendAsync(MessageType.LobbyJoinAccepted,
-                JsonPayload.Serialize(accepted), cancellationToken).ConfigureAwait(false);
+            await SendJoinHandshakeAsync(state, accepted, cancellationToken).ConfigureAwait(false);
 
             Log?.Invoke(this, $"{displayName} joined the lobby (PeerId {state.PeerId}).");
             PublishSnapshot();
@@ -1965,13 +1965,39 @@ public sealed partial class LobbyHost : IAsyncDisposable
     {
         // Preserve the payload exactly. This branch remains disabled until
         // the inbound and outbound NetZ formats have been demonstrated.
-        var destinations = _clients.Values.Where(client => client.PeerId != senderPeerId).ToArray();
+        var destinations = _clients.Values
+            .Where(client => client.Joined && client.PeerId != senderPeerId).ToArray();
         foreach (var destination in destinations)
         {
             await destination.Connection.SendAsync(
                 MessageType.InboundNetZFrame,
                 payload,
                 cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // The joining Client requires LOBBY_JOIN_ACCEPTED and then a LOBBY_SNAPSHOT as
+    // its first two frames. The peer is already in _clients (capacity and identity
+    // checks need it), so every broadcast, relay and heartbeat skips it until both
+    // frames are written. They are written under the snapshot gate: the snapshot
+    // sent here is current, and any later one is broadcast after Joined is set.
+    private async Task SendJoinHandshakeAsync(
+        ClientState state, LobbyJoinAcceptedPayload accepted, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        await _snapshotBroadcastGate.WaitAsync(timeout.Token).ConfigureAwait(false);
+        try
+        {
+            await state.Connection.SendAsync(MessageType.LobbyJoinAccepted,
+                JsonPayload.Serialize(accepted), timeout.Token).ConfigureAwait(false);
+            await state.Connection.SendAsync(MessageType.LobbySnapshot,
+                JsonPayload.Serialize(CreateSnapshot()), timeout.Token).ConfigureAwait(false);
+            state.MarkJoined();
+        }
+        finally
+        {
+            _snapshotBroadcastGate.Release();
         }
     }
 
@@ -1989,6 +2015,7 @@ public sealed partial class LobbyHost : IAsyncDisposable
                     continue;
                 }
 
+                if (!state.Joined) continue;
                 try
                 {
                     await state.Connection.SendAsync(
@@ -2176,6 +2203,7 @@ public sealed partial class LobbyHost : IAsyncDisposable
     {
         foreach (var client in _clients.Values)
         {
+            if (!client.Joined) continue;
             try
             {
                 await client.Connection.SendAsync(type, payload, cancellationToken)
@@ -2195,7 +2223,8 @@ public sealed partial class LobbyHost : IAsyncDisposable
         ulong excludedPeerId,
         CancellationToken cancellationToken)
     {
-        var destinations = _clients.Values.Where(value => value.PeerId != excludedPeerId).ToArray();
+        var destinations = _clients.Values
+            .Where(value => value.Joined && value.PeerId != excludedPeerId).ToArray();
         foreach (var client in destinations)
             await SendToClientSafelyAsync(client, type, payload, cancellationToken)
                 .ConfigureAwait(false);
@@ -2310,6 +2339,7 @@ public sealed partial class LobbyHost : IAsyncDisposable
         public VoiceReceiveWindow VoiceWindow { get; } = new();
         public PlayerPositionReceiveWindow PositionWindow { get; } = new();
         private int _ready;
+        private int _joined;
         private ulong _lastEquipmentSequence;
         private ulong _lastActionSequence;
         private ulong _lastAISyncImpactSequence;
@@ -2347,6 +2377,11 @@ public sealed partial class LobbyHost : IAsyncDisposable
         public void SetReady(bool ready) => Interlocked.Exchange(ref _ready, ready ? 1 : 0);
 
         public bool IsReady => Volatile.Read(ref _ready) != 0;
+
+        // Set once the join handshake frames are written; see SendJoinHandshakeAsync.
+        public void MarkJoined() => Volatile.Write(ref _joined, 1);
+
+        public bool Joined => Volatile.Read(ref _joined) != 0;
 
         public bool TryAcceptEquipmentSequence(int generation, ulong sequence) =>
             TryAcceptSequence(generation, sequence, ref _equipmentGeneration, ref _lastEquipmentSequence);
