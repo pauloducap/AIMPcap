@@ -115,7 +115,23 @@ internal sealed class AISyncExecutionBridge : IDisposable
     private async Task RunAsync()
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
-        try { while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false)) await TickAsync().ConfigureAwait(false); }
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
+            {
+                // A failed tick (IPC stall, timeout, game exit between the binding
+                // check and a retry send) retires the current scope only. The pump
+                // lives as long as the launcher: if it stopped, every later Host
+                // offer would stay unanswered and this peer would never get AI again.
+                try { await TickAsync().ConfigureAwait(false); }
+                catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { throw; }
+                catch (Exception exception)
+                {
+                    _log($"Execution bridge tick refused: {exception.Message}");
+                    await RetireAsync(AISyncExecutionRecovery.RestartRequired).ConfigureAwait(false);
+                }
+            }
+        }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
         catch (Exception exception) { _log($"Execution bridge stopped: {exception.Message}"); }
         finally { await RetireAsync(AISyncExecutionRecovery.TransportLost).ConfigureAwait(false); }

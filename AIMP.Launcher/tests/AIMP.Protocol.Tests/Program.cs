@@ -108,6 +108,7 @@ internal static class Program
         new("AISync retry planner bounded allocations under backlog", AISyncRetryRegressionTests.AllocationBudgetAsync),
         new("AISync retry real Host tick fairness for stable 16 and 32 actor groups", AISyncRetryRegressionTests.HostLoopFairnessAsync),
         new("AISync retry local constructor unblocks protected action", AISyncRetryRegressionTests.LocalConstructorProgressAsync),
+        new("AISync execution pump survives a failed local retry send", AISyncRetryRegressionTests.BridgeSurvivesFailedRetryAsync),
         new("AISync native repair classification, timeouts and bounded retries", AISyncHostBridgeTests.NativeRecoveryPolicyAsync),
         new("AISync Host rejected operation recovers through a fresh authority epoch", AISyncHostBridgeTests.UpdateRejectedIsolationAsync),
         new("AISync Host unknown native result triggers safe scope retirement", AISyncHostBridgeTests.UnknownIsolationAsync),

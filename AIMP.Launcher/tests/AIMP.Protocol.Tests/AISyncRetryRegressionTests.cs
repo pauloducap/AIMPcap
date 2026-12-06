@@ -194,4 +194,60 @@ internal static class AISyncRetryRegressionTests
             finally { bridge.Dispose(); await bridge.Completion.WaitAsync(TimeSpan.FromSeconds(3)); }
         }
     }
+
+    // One failed local retry send must retire the scope, not stop the pump: a
+    // stopped pump never answers a later Host offer for the launcher's lifetime.
+    internal static async Task BridgeSurvivesFailedRetryAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)); var token = timeout.Token;
+        await using var host = Host(); await using var client = await Client(host, "Dallas", token);
+        var round = await Start(host, new[] { client }, token);
+        var binding = new AISyncExecutionBinding(client, host.SessionId, round.LevelGeneration, 7, 123, Guid.NewGuid(), 1, true);
+        AISyncExecutionBridge? bridge = null;
+        int failOnce = 1, failures = 0;
+        Task Send(MessageType type, Guid connection, int pid, ReadOnlyMemory<byte> bytes, CancellationToken cancellation)
+        {
+            if (type == MessageType.AISyncExecutionBinding)
+            {
+                var control = AISyncExecutionControlCodec.Decode(bytes.Span);
+                if (control.Kind == AISyncExecutionControlKind.Offer)
+                    bridge!.ObserveNative(new(connection, pid, type,
+                        AISyncExecutionControlCodec.Encode(control with { Kind = AISyncExecutionControlKind.Ready })));
+            }
+            else if (type == MessageType.AISyncExecutionBatch)
+            {
+                var batch = AISyncExecutionCodec.DecodeBatch(bytes.Span);
+                foreach (var operation in batch.Records)
+                    bridge!.ObserveNative(new(connection, pid, MessageType.AISyncExecutionReceipt,
+                        AISyncExecutionCodec.EncodeReceipt(new(batch.Scope, batch.BatchId, operation,
+                            operation.Opcode == AISyncTransactionOpcode.Begin
+                                ? AISyncExecutionStage.Received : AISyncExecutionStage.Waiting, AISyncExecutionResult.Ok))));
+            }
+            else if (type == MessageType.AISyncExecutionRetry && Interlocked.Exchange(ref failOnce, 0) == 1)
+            {
+                Interlocked.Increment(ref failures);
+                throw new IOException("transient pipe failure");
+            }
+            return Task.CompletedTask;
+        }
+        using (bridge = new AISyncExecutionBridge(() => binding, Send, _ => { }))
+        {
+            try
+            {
+                bridge.BindClient(client);
+                var scope = host.OfferAISyncExecution(client.PeerId, round.LevelGeneration, 1);
+                await Wait(() => host.AISyncExecutionReady(client.PeerId, scope), token);
+                AssertEx.Equal(AISyncExecutionJournalResult.Accepted, host.PublishAISyncExecution(client.PeerId,
+                    AISyncExecutionCodec.EncodeBatch(new(scope, 1, new[] { Record(scope),
+                        Record(scope, 2, AISyncTransactionOpcode.Submit) }))));
+                await Wait(() => Volatile.Read(ref failures) == 1, token);
+                await Task.Delay(200, token);
+                AssertEx.False(bridge.Completion.IsCompleted, "A failed retry send stopped the execution pump.");
+                await host.StopAISyncExecutionAsync();
+                var fresh = host.OfferAISyncExecution(client.PeerId, round.LevelGeneration, 2);
+                await Wait(() => host.AISyncExecutionReady(client.PeerId, fresh), token);
+            }
+            finally { bridge.Dispose(); await bridge.Completion.WaitAsync(TimeSpan.FromSeconds(3)); }
+        }
+    }
 }
