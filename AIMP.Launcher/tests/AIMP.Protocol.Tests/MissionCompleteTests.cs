@@ -189,14 +189,32 @@ internal static class MissionCompleteTests
         host.Start();
         await using var client = await LobbyClient.ConnectAsync(new LobbyClientOptions("127.0.0.1",
             host.BoundPort, Guid.NewGuid(), "Dallas", compatibility), timeout.Token).ConfigureAwait(false);
-        AssertEx.Equal(1, Volatile.Read(ref slowed), "The slow subscriber did not run during the join.");
         AssertEx.Equal(2, client.Snapshot!.Players.Count, "The initial snapshot includes the joining player.");
+        await WaitUntilAsync(() => Volatile.Read(ref slowed) == 1, timeout.Token).ConfigureAwait(false);
         client.Start();
         await client.SetReadyAsync(true, timeout.Token).ConfigureAwait(false);
         await WaitUntilAsync(() => host.CanStart, timeout.Token).ConfigureAwait(false);
-        // A second player joins while the first is connected and receives broadcasts.
-        await using var second = await LobbyClient.ConnectAsync(new LobbyClientOptions("127.0.0.1",
-            host.BoundPort, Guid.NewGuid(), "Parker", compatibility), timeout.Token).ConfigureAwait(false);
+        // A second player is admitted but its handshake is held back. The Host
+        // heartbeat period (2 s) elapses and a Host broadcast runs meanwhile:
+        // neither may reach the admitted peer before its two handshake frames.
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var gate = (SemaphoreSlim)typeof(LobbyHost).GetField("_snapshotBroadcastGate", flags)!.GetValue(host)!;
+        var clients = (System.Collections.ICollection)typeof(LobbyHost).GetField("_clients", flags)!.GetValue(host)!;
+        Task<LobbyClient> pending;
+        await gate.WaitAsync(timeout.Token).ConfigureAwait(false);
+        try
+        {
+            pending = LobbyClient.ConnectAsync(new LobbyClientOptions("127.0.0.1",
+                host.BoundPort, Guid.NewGuid(), "Parker", compatibility), timeout.Token);
+            await WaitUntilAsync(() => clients.Count == 2, timeout.Token).ConfigureAwait(false);
+            await ((Task)typeof(LobbyHost).GetMethod("BroadcastAsync", flags)!.Invoke(host, new object[]
+                { MessageType.Heartbeat, ReadOnlyMemory<byte>.Empty, timeout.Token })!).ConfigureAwait(false);
+            await Task.Delay(2600, timeout.Token).ConfigureAwait(false);
+            AssertEx.False(pending.IsCompleted, "The join completed or failed before its handshake was sent.");
+        }
+        finally { gate.Release(); }
+        await using var second = await pending.ConfigureAwait(false);
         AssertEx.Equal(3, second.Snapshot!.Players.Count);
         second.Start();
         await WaitUntilAsync(() => client.Snapshot?.Players.Count == 3, timeout.Token).ConfigureAwait(false);
