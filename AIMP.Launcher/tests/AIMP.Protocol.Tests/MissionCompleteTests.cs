@@ -134,6 +134,42 @@ internal static class MissionCompleteTests
         return Task.CompletedTask;
     }
 
+    // The native death/level-exit sequences restart at zero in every AI.exe and
+    // are published only on change, so the first edge of a relaunched game can
+    // carry the same number as the last edge of the previous process.
+    internal static Task ProcessRestartEdgesAsync()
+    {
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using var directory = new TemporaryDirectory();
+        using var diagnostics = new LauncherDiagnostics(directory.Combine("logs"));
+        var settings = new LauncherSettingsStore(directory.Combine("settings.json"));
+        using var controller = new NativeRuntimeController(diagnostics, settings);
+        using var bridge = new ScaleformBridgeListener(diagnostics);
+        using var coordinator = new MultiplayerSessionCoordinator(
+            controller, settings, bridge, new PerformanceIsolationState());
+        var snapshot = typeof(NativeRuntimeController).GetField("_snapshot", flags)!;
+        void Process(int id) => snapshot.SetValue(controller,
+            NativeRuntimeSnapshot.Empty with { AiRunning = id != 0, ProcessId = id });
+        (bool Died, bool Finished) Accept(ulong death, ulong exit) => ((bool, bool))typeof(MultiplayerSessionCoordinator)
+            .GetMethod("AcceptLifecycleEdges", flags)!.Invoke(coordinator,
+                new object[] { new NativePlayerLifecycleStatePayload(3, death, death != 0, exit) })!;
+
+        Process(100);
+        AssertEx.Equal((true, false), Accept(1, 0), "First death of the first game process.");
+        AssertEx.Equal((false, false), Accept(1, 0), "A repeated state is not a new edge.");
+        AssertEx.Equal((false, true), Accept(1, 1), "Level exit after the death state.");
+        Process(0);
+        AssertEx.Equal((false, false), Accept(1, 1), "A state drained after the game exited is not a new edge.");
+        Process(200);
+        AssertEx.Equal((true, true), Accept(1, 1), "The same numbers from a relaunched game are new edges.");
+        AssertEx.Equal((true, false), Accept(2, 1), "Later deaths in the same process still count.");
+        Process(300);
+        AssertEx.Equal((false, true), Accept(0, 1), "A relaunched game's first level exit without a death.");
+        AssertEx.Equal((true, false), Accept(1, 1));
+        return Task.CompletedTask;
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)
     {
         while (!condition()) await Task.Delay(10, token).ConfigureAwait(false);

@@ -16,17 +16,25 @@ internal sealed partial class MultiplayerSessionCoordinator
 {
     private ulong _nativeDeathEdge;
     private ulong _nativeLevelExitEdge;
+    private int _lifecycleEdgeProcessId;
     private int _missionCompleteReportedGeneration;
     private RoundProgressPayload? _roundProgress;
 
     // Native sequences are process-cumulative and published only on change.
-    // A decrease means AI.exe restarted; its counters begin again at zero.
+    // A new AI.exe begins again at zero and stays silent until its first edge,
+    // so that edge can equal the previous process's last one: the remembered
+    // edges belong to one game process. A decrease is kept as a second signal.
     private (bool Died, bool Finished) AcceptLifecycleEdges(NativePlayerLifecycleStatePayload value)
     {
         lock (_stateGate)
         {
-            if (value.DeathSequence < _nativeDeathEdge || value.LevelExitSequence < _nativeLevelExitEdge)
+            // Zero is "no tracked process": a state drained after AI.exe exited
+            // still belongs to the process whose edges are remembered.
+            var process = _controller.Snapshot.ProcessId;
+            if ((process != 0 && process != _lifecycleEdgeProcessId)
+                || value.DeathSequence < _nativeDeathEdge || value.LevelExitSequence < _nativeLevelExitEdge)
                 _nativeDeathEdge = _nativeLevelExitEdge = 0;
+            if (process != 0) _lifecycleEdgeProcessId = process;
             var died = value.LocalPlayerDead && value.DeathSequence != _nativeDeathEdge;
             var finished = value.LevelExitSequence != _nativeLevelExitEdge;
             _nativeDeathEdge = value.DeathSequence;
