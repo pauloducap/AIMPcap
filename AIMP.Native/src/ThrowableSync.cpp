@@ -466,7 +466,11 @@ void PumpOnEngineThread() noexcept {
             else live = {};
         }
         gReplaying = false;
-        gWatermarks = {}; gNextSequence = 0U; gCurrent = desired; gCurrentEpoch = epoch;
+        // gNextSequence is deliberately NOT reset: the Host and the other peers keep
+        // this peer's release watermark for the whole level generation, while this
+        // epoch also changes on a mid-level world-bus close/reopen. Restarting at 1
+        // made them drop every release until the counter passed its old value.
+        gWatermarks = {}; gCurrent = desired; gCurrentEpoch = epoch;
         std::lock_guard lock(gMailbox); gOutRead = gOutCount = 0U;
     }
     // Failed native removals keep their exact identity for engine-thread retry.
