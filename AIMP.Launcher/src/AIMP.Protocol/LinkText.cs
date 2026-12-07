@@ -46,14 +46,22 @@ public static class LinkText
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
         var folded = Fold(text);
-        try
+        // The timeout is wall-clock: a thread descheduled on a busy machine (the
+        // game loading) can exceed it on a harmless name, which then failed lobby
+        // snapshot validation. Only an input that times out repeatedly is
+        // pathological.
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            return Scheme.IsMatch(folded) || Ipv4.IsMatch(folded) || Ipv6.IsMatch(folded) || Domain.IsMatch(folded);
+            try
+            {
+                return Scheme.IsMatch(folded) || Ipv4.IsMatch(folded) || Ipv6.IsMatch(folded) || Domain.IsMatch(folded);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+            }
         }
-        catch (RegexMatchTimeoutException)
-        {
-            return true; // pathological input: treat as unsafe
-        }
+
+        return true; // pathological input: treat as unsafe
     }
 
     // Look-alikes and defanging folded to plain ASCII: full-width letters/digits
